@@ -1,0 +1,126 @@
+name: APK
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Fayllarni yaratish
+        run: |
+          mkdir -p app/src/main/java/uz/ovoz
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+            namespace 'uz.ovoz'
+            compileSdk 34
+            defaultConfig { applicationId 'uz.studiya'; minSdk 29; targetSdk 34; versionCode 1; versionName '1.0' }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+            <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
+            <application android:label="Studiya" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF
+          cat > app/src/main/java/uz/ovoz/MainActivity.java <<'EOF'
+          package uz.ovoz;
+          import android.app.Activity;
+          import android.content.*;
+          import android.net.Uri;
+          import android.os.*;
+          import android.provider.MediaStore;
+          import android.util.Base64;
+          import android.webkit.*;
+          import android.widget.Toast;
+          import java.io.OutputStream;
+
+          public class MainActivity extends Activity {
+            ValueCallback<Uri[]> pick;
+            OutputStream out;
+            static final String JS = "if(!window.hooked){window.hooked=1;"
+              + "const old=HTMLAnchorElement.prototype.click;"
+              + "HTMLAnchorElement.prototype.click=async function(){"
+              + "if(!this.download)return old.call(this);"
+              + "const b=await(await fetch(this.href)).blob();App.start(this.download);"
+              + "for(let i=0;i<b.size;i+=393216){App.add(await new Promise(r=>{"
+              + "const f=new FileReader();f.onload=()=>r(f.result.split(',')[1]);"
+              + "f.readAsDataURL(b.slice(i,i+393216))}))}App.end()}}";
+
+            protected void onCreate(Bundle state) {
+              super.onCreate(state);
+              requestPermissions(new String[]{"android.permission.RECORD_AUDIO"}, 1);
+              WebView w = new WebView(this);
+              setContentView(w);
+              WebSettings s = w.getSettings();
+              s.setJavaScriptEnabled(true);
+              s.setDomStorageEnabled(true);
+              s.setMediaPlaybackRequiresUserGesture(false);
+              w.addJavascriptInterface(this, "App");
+              w.setWebViewClient(new WebViewClient() {
+                public void onPageFinished(WebView v, String url) { v.evaluateJavascript(JS, null); }
+              });
+              w.setWebChromeClient(new WebChromeClient() {
+                public void onPermissionRequest(PermissionRequest r) { r.grant(r.getResources()); }
+                public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams p) {
+                  pick = cb;
+                  Intent i = new Intent(Intent.ACTION_GET_CONTENT);
+                  i.addCategory(Intent.CATEGORY_OPENABLE);
+                  i.setType("*/*");
+                  startActivityForResult(i, 2);
+                  return true;
+                }
+              });
+              w.loadUrl("https://shifulortkay-stack.github.io/Studiya/");
+            }
+
+            protected void onActivityResult(int req, int res, Intent data) {
+              if (req != 2 || pick == null) return;
+              pick.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(res, data));
+              pick = null;
+            }
+
+            @JavascriptInterface public void start(String name) {
+              try {
+                ContentValues c = new ContentValues();
+                c.put("_display_name", name);
+                c.put("mime_type", "audio/wav");
+                Uri u = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, c);
+                out = getContentResolver().openOutputStream(u);
+              } catch (Exception e) { out = null; }
+            }
+            @JavascriptInterface public void add(String part) {
+              try { out.write(Base64.decode(part, Base64.DEFAULT)); } catch (Exception e) { out = null; }
+            }
+            @JavascriptInterface public void end() {
+              String msg = "Saqlanmadi";
+              try { out.close(); msg = "Yuklanmalar papkasiga saqlandi"; } catch (Exception e) {}
+              final String m = msg;
+              runOnUiThread(() -> Toast.makeText(this, m, Toast.LENGTH_LONG).show());
+            }
+          }
+          EOF
+      - run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Studiya-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
